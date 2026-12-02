@@ -7,6 +7,7 @@ class GraphqlEncrypted::BaseController < ActionController::API
   MAX_BODY_BYTES = 256 * 1024
   MEDIA_TYPE = 'application/jose'.freeze
   REFUSED_HEADERS = %w[Authorization Cookie].freeze
+  SERVER_TIME_HEADER = 'X-Server-Time'.freeze
   INVALID_REQUEST = { error: 'INVALID_REQUEST' }.freeze
 
   abstract!
@@ -49,6 +50,9 @@ class GraphqlEncrypted::BaseController < ActionController::API
 
   def open_envelope(raw, fields)
     GraphqlEncrypted::Envelope.open(raw, method: request.request_method, path: request.path, fields: fields)
+  rescue GraphqlEncrypted::Envelope::StaleIssuedAt
+    response.headers[SERVER_TIME_HEADER] = Time.now.to_i.to_s
+    nil
   rescue JSON::JWT::Exception, JSON::ParserError, ArgumentError
     nil
   end

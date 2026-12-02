@@ -5,13 +5,19 @@ module HttpRig
   module_function
 
   def post(path, ciphertext, headers = {})
+    status, _headers, body = response(path, ciphertext, headers)
+
+    [status, body]
+  end
+
+  def response(path, ciphertext, headers = {})
     operation = path.split('/').last
     controller = CONTROLLERS.fetch(operation, HttpRigSecureController)
     env = Rack::MockRequest.env_for(path, { method: 'POST', input: ciphertext, 'CONTENT_TYPE' => 'application/jose' }.merge(headers))
     env['action_dispatch.request.path_parameters'] = { operation: operation }
-    status, _headers, body = controller.action(:create).call(env)
+    status, response_headers, body = controller.action(:create).call(env)
 
-    [status, body.each.to_a.join]
+    [status, response_headers, body.each.to_a.join]
   end
 
   def transport(log = [])

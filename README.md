@@ -444,6 +444,8 @@ Request envelope (the JWE plaintext is a JSON object with exactly these keys):
 
 Answer envelope: a JWE with `alg: dir`, `enc: A256GCM` under `responseKey`. Plaintext: `requestId`, `sequence` (set only when the answer consumed that sequence), `body`, and `requestDigest` on public answers.
 
+Server time header: when `issuedAt` is an Integer outside the window and every other check passed (destination, credential, request id, body, response key, sequence), the server answers an empty HTTP 400 with `X-Server-Time`, the server clock as decimal integer Unix seconds. The client can correct `issuedAt` and resend once. The header is absent on every other refusal: missing or non-integer `issuedAt`, malformed body or JWE, wrong destination, bad credential, any other envelope error. No session lookup and no sequence use happen on the marked answer. Cable hello does not carry it.
+
 `requestDigest` is the hex SHA-256 of the request JSON without `issuedAt`, keys sorted. A resend with a fresh timestamp has the same digest.
 
 Sequence rules for a write:

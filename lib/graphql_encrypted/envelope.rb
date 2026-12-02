@@ -13,7 +13,7 @@ module GraphqlEncrypted::Envelope
   module_function
 
   # @param fields [Array<String>] FIELDS for a session request, PUBLIC_FIELDS before a session exists
-  # @note Raises ArgumentError for any request the server must not answer; KeyError when the server key is unusable.
+  # @note Raises ArgumentError (StaleIssuedAt when only issuedAt is outside the window) for any request the server must not answer; KeyError when the server key is unusable.
   def open(token, method:, path:, fields: FIELDS)
     key = GraphqlEncrypted.server_key
     raise ArgumentError, 'Invalid protected header' unless header_object?(token)
@@ -40,12 +40,13 @@ module GraphqlEncrypted::Envelope
   def check(data, fields:, method:, path:)
     raise ArgumentError, 'Invalid request' unless data.is_a?(Hash) && data.keys.sort == fields.sort
     raise ArgumentError, 'Invalid destination' unless data.values_at('audience', 'kid', 'method', 'path') == [GraphqlEncrypted.audience, GraphqlEncrypted.kid, method, path]
-    raise ArgumentError, 'Invalid timestamp' unless data['issuedAt'].is_a?(Integer) && (Time.now.to_i - data['issuedAt']).between?(-future_limit, past_limit)
+    raise ArgumentError, 'Invalid timestamp' unless data['issuedAt'].is_a?(Integer)
     raise ArgumentError, 'Invalid credential' if fields.include?('credential') && !token?(data['credential'])
     raise ArgumentError, 'Invalid request id' unless data['requestId'].is_a?(String) && REQUEST_ID.match?(data['requestId'])
     raise ArgumentError, 'Invalid body' unless data['body'].is_a?(Hash)
     raise ArgumentError, 'Invalid response key' unless token?(data['responseKey']) && Base64.urlsafe_decode64(data['responseKey']).bytesize == 32
     raise ArgumentError, 'Invalid sequence' unless data['sequence'].nil? || (data['sequence'].is_a?(Integer) && data['sequence'].positive?)
+    raise StaleIssuedAt, 'Invalid timestamp' unless (Time.now.to_i - data['issuedAt']).between?(-future_limit, past_limit)
   end
 
   # @param sequence [Integer, nil] set only when the answer consumed this sequence number

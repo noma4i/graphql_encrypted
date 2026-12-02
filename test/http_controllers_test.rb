@@ -143,6 +143,56 @@ class HttpControllersTest < Minitest::Test
     assert_equal 400, HttpRig.post(GRAPHQL, 'not-a-jwe').first
   end
 
+  def stale_response(overrides)
+    HttpRig.response(GRAPHQL, encrypt(request_data({ 'path' => GRAPHQL }.merge(overrides))))
+  end
+
+  def test_an_issued_at_outside_the_window_answers_a_bare_400_with_the_server_time
+    now = Time.now.to_i
+
+    [now + 31, now - 121, now - 86_400].each do |issued_at|
+      status, headers, body = stale_response('issuedAt' => issued_at)
+
+      assert_equal [400, ''], [status, body]
+      assert_match(/\A\d+\z/, headers['X-Server-Time'])
+      assert_in_delta now, headers['X-Server-Time'].to_i, 5
+    end
+  end
+
+  def test_the_server_time_marks_the_public_route_too
+    status, headers, = HttpRig.response('/rig/config', encrypt(request_data('path' => '/rig/config', 'issuedAt' => Time.now.to_i - 500).except('credential', 'sequence')))
+
+    assert_equal 400, status
+    assert_match(/\A\d+\z/, headers['X-Server-Time'])
+  end
+
+  def test_every_other_refusal_has_no_server_time
+    stale = Time.now.to_i - 500
+    refusals = {
+      'missing issuedAt' => encrypt(request_data.except('issuedAt')),
+      'string issuedAt' => encrypt(request_data('path' => GRAPHQL, 'issuedAt' => Time.now.to_i.to_s)),
+      'wrong path' => encrypt(request_data('path' => '/rig/other', 'issuedAt' => stale)),
+      'bad credential with stale issuedAt' => encrypt(request_data('path' => GRAPHQL, 'credential' => 'short', 'issuedAt' => stale)),
+      'bad request id with stale issuedAt' => encrypt(request_data('path' => GRAPHQL, 'requestId' => 'x', 'issuedAt' => stale)),
+      'bad JWE' => 'not-a-jwe'
+    }
+
+    refusals.each do |name, ciphertext|
+      status, headers, body = HttpRig.response(GRAPHQL, ciphertext)
+
+      assert_equal [400, '', false], [status, body, headers.key?('X-Server-Time')], name
+    end
+  end
+
+  def test_a_stale_request_never_reaches_the_session
+    stale = request_data('path' => GRAPHQL, 'issuedAt' => Time.now.to_i - 500)
+
+    HttpRig.response(GRAPHQL, encrypt(stale))
+
+    assert_equal 0, HttpRigSession.count
+    assert_equal 0, HttpRigSchema.bumps
+  end
+
   def test_session_starts_of_one_address_stop_at_the_default_limit
     answers = Array.new(31) { |index| build_client("starter-#{index}.json").call(LOGIN, {}) }
 
