@@ -102,7 +102,7 @@ module GraphqlEncrypted::Session
       next 'REPLAYED_REQUEST' if ended_at || active.key?(data['requestId'])
       next 'RATE_LIMITED' if active.size >= READ_LOG_LIMIT
 
-      active[data['requestId']] = data['issuedAt'] + GraphqlEncrypted::Envelope::WINDOW
+      active[data['requestId']] = data['issuedAt'] + GraphqlEncrypted::Envelope.past_limit
       update!(read_requests: active)
       nil
     end

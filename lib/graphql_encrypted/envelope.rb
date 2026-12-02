@@ -3,7 +3,8 @@
 #
 # @see GraphqlEncrypted::Client#call
 module GraphqlEncrypted::Envelope
-  WINDOW = 900
+  WINDOW = 120
+  CLOCK_SKEW = 30
   TOKEN = /\A[A-Za-z0-9_-]{43}\z/
   REQUEST_ID = /\A[0-9a-f-]{36}\z/
   FIELDS = %w[audience kid method path requestId issuedAt responseKey credential sequence body].freeze
@@ -26,10 +27,20 @@ module GraphqlEncrypted::Envelope
     data
   end
 
+  # Seconds an issuedAt may lie in the past: WINDOW, or issued_at_drift when the application sets it.
+  def past_limit
+    GraphqlEncrypted.option(:issued_at_drift) || WINDOW
+  end
+
+  # Seconds an issuedAt may lie in the future: CLOCK_SKEW, or issued_at_drift when the application sets it.
+  def future_limit
+    GraphqlEncrypted.option(:issued_at_drift) || CLOCK_SKEW
+  end
+
   def check(data, fields:, method:, path:)
     raise ArgumentError, 'Invalid request' unless data.is_a?(Hash) && data.keys.sort == fields.sort
     raise ArgumentError, 'Invalid destination' unless data.values_at('audience', 'kid', 'method', 'path') == [GraphqlEncrypted.audience, GraphqlEncrypted.kid, method, path]
-    raise ArgumentError, 'Invalid timestamp' unless data['issuedAt'].is_a?(Integer) && (Time.now.to_i - data['issuedAt']).between?(-WINDOW, WINDOW)
+    raise ArgumentError, 'Invalid timestamp' unless data['issuedAt'].is_a?(Integer) && (Time.now.to_i - data['issuedAt']).between?(-future_limit, past_limit)
     raise ArgumentError, 'Invalid credential' if fields.include?('credential') && !token?(data['credential'])
     raise ArgumentError, 'Invalid request id' unless data['requestId'].is_a?(String) && REQUEST_ID.match?(data['requestId'])
     raise ArgumentError, 'Invalid body' unless data['body'].is_a?(Hash)

@@ -14,6 +14,8 @@ GraphqlEncrypted.configure do |config|
   # Callable request -> Hash added to the Sentry warning for a payload that cannot be decrypted, default {}.
   # config.payload_failure_context = ->(request) { {} }
 
+  # Seconds an issuedAt may differ from the server clock, past and future; default nil keeps 120 in the past and 30 in the future.
+  # config.issued_at_drift = 900
   # Headers that make a request invalid on top of Authorization and Cookie, default [].
   # config.refuse_headers = %w[X-Legacy-Auth]
   # Object with generate_key(salt, size) for Secrets and Limiter, no default.

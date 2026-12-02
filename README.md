@@ -30,6 +30,7 @@ GraphqlEncrypted.configure do |config|
   config.private_key = -> { ENV.fetch('ENCRYPTION_PRIVATE_KEY') }
   config.audience = -> { ENV.fetch('API_HOST') }
   config.persisted_query_store = -> { MySchema.persisted_query_store }
+  config.issued_at_drift = 900
   config.refuse_headers = %w[X-Legacy-Auth]
   config.key_generator = -> { Rails.application.key_generator }
   config.cache = -> { Rails.cache }
@@ -56,6 +57,7 @@ end
 | `private_key` | PEM of the server RSA key, at least 3072 bits. |
 | `audience` | Origin the clients address, for example `https://api.example.com`. |
 | `persisted_query_store` | Object with `fetch_query(sha)` and `save_query(sha, query)`. |
+| `issued_at_drift` | Seconds an `issuedAt` may differ from the server clock, in the past and in the future. `nil` by default: 120 seconds in the past, 30 in the future. A read is remembered against replay until `issuedAt` plus the past limit. |
 | `refuse_headers` | Headers that make a request invalid, on top of `Authorization` and `Cookie`: credentials live inside the envelope only. |
 | `payload_secret` | Shared secret of `GraphqlEncrypted::PayloadMiddleware` (string or callable, read on every request); a blank one raises KeyError. |
 | `payload_paths` | Paths the middleware serves, `['/']` by default. |
@@ -434,7 +436,7 @@ Request envelope (the JWE plaintext is a JSON object with exactly these keys):
 | `kid` | Hex SHA-256 of the server public key DER. |
 | `method`, `path` | HTTP method and path of this request. |
 | `requestId` | Lowercase UUID. |
-| `issuedAt` | Unix seconds. Accepted from 900 seconds in the past to 900 seconds in the future. |
+| `issuedAt` | Unix seconds. Accepted from 120 seconds in the past to 30 seconds in the future; `issued_at_drift` replaces both limits. |
 | `responseKey` | 43 characters of base64url: the A256GCM key for the answer. |
 | `credential` | 43 characters of base64url, the client secret. Absent on public requests. |
 | `sequence` | Positive Integer for a write, `null` for a read. Absent on public requests. |

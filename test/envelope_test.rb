@@ -21,8 +21,19 @@ class EnvelopeTest < Minitest::Test
     assert_raises(ArgumentError) { open_request(request_data('issuedAt' => Time.now.to_i + GraphqlEncrypted::Envelope::WINDOW + 5)) }
   end
 
-  def test_accepts_a_request_issued_within_the_window_in_the_future
-    assert open_request(request_data('issuedAt' => Time.now.to_i + 249))
+  def test_refuses_the_default_window_edges
+    assert_raises(ArgumentError) { open_request(request_data('issuedAt' => Time.now.to_i + 31)) }
+    assert_raises(ArgumentError) { open_request(request_data('issuedAt' => Time.now.to_i - 121)) }
+  end
+
+  def test_the_drift_option_sets_both_sides
+    configure(issued_at_drift: 900)
+    now = Time.now.to_i
+
+    assert open_request(request_data('issuedAt' => now + 249))
+    assert open_request(request_data('issuedAt' => now - 249))
+    assert_raises(ArgumentError) { open_request(request_data('issuedAt' => now + 905)) }
+    assert_raises(ArgumentError) { open_request(request_data('issuedAt' => now - 905)) }
   end
 
   def test_refuses_missing_extra_and_malformed_fields

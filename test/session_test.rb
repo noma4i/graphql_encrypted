@@ -64,6 +64,20 @@ class SessionTest < Minitest::Test
     assert_equal 'REPLAYED_REQUEST', session.admit_read(data)
   end
 
+  def test_a_read_is_remembered_for_the_past_limit
+    session = start_session
+    data = request_data('sequence' => nil)
+    session.admit_read(data)
+
+    assert_equal data['issuedAt'] + 120, session.reload.read_requests[data['requestId']]
+
+    configure(issued_at_drift: 900)
+    other = request_data('sequence' => nil, 'requestId' => SecureRandom.uuid)
+    session.admit_read(other)
+
+    assert_equal other['issuedAt'] + 900, session.reload.read_requests[other['requestId']]
+  end
+
   def test_an_ended_session_admits_no_read
     session = start_session
     session.update!(ended_at: Time.current)

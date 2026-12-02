@@ -6,7 +6,7 @@ class GraphqlEncrypted::Configuration
 
   attr_accessor :private_key, :audience, :persisted_query_store, :error_reporter, :key_generator, :cache, :logger,
                 :sentry, :sentry_namespace, :filter_parameters, :expected_errors, :body_tags, :refuse_headers, :with_user,
-                :payload_secret, :payload_paths, :payload_failure_context, :cable_path, :cable_channel, :cable_protocol_label, :cable_hello_purpose, :cable_redis, :cable_namespace, :cable_log_name, :cable_log_updates
+                :payload_secret, :payload_paths, :issued_at_drift, :payload_failure_context, :cable_path, :cable_channel, :cable_protocol_label, :cable_hello_purpose, :cable_redis, :cable_namespace, :cable_log_name, :cable_log_updates
   attr_reader :limits, :cable_limits
 
   def initialize
