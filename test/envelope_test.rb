@@ -18,7 +18,11 @@ class EnvelopeTest < Minitest::Test
   def test_refuses_a_request_outside_the_time_window
     assert_raises(ArgumentError) { open_request(request_data('issuedAt' => Time.now.to_i - GraphqlEncrypted::Envelope::WINDOW - 5)) }
 
-    assert_raises(ArgumentError) { open_request(request_data('issuedAt' => Time.now.to_i + GraphqlEncrypted::Envelope::CLOCK_SKEW + 5)) }
+    assert_raises(ArgumentError) { open_request(request_data('issuedAt' => Time.now.to_i + GraphqlEncrypted::Envelope::WINDOW + 5)) }
+  end
+
+  def test_accepts_a_request_issued_within_the_window_in_the_future
+    assert open_request(request_data('issuedAt' => Time.now.to_i + 249))
   end
 
   def test_refuses_missing_extra_and_malformed_fields

@@ -434,7 +434,7 @@ Request envelope (the JWE plaintext is a JSON object with exactly these keys):
 | `kid` | Hex SHA-256 of the server public key DER. |
 | `method`, `path` | HTTP method and path of this request. |
 | `requestId` | Lowercase UUID. |
-| `issuedAt` | Unix seconds. Accepted from 120 seconds in the past to 30 seconds in the future. |
+| `issuedAt` | Unix seconds. Accepted from 900 seconds in the past to 900 seconds in the future. |
 | `responseKey` | 43 characters of base64url: the A256GCM key for the answer. |
 | `credential` | 43 characters of base64url, the client secret. Absent on public requests. |
 | `sequence` | Positive Integer for a write, `null` for a read. Absent on public requests. |
