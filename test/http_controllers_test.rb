@@ -166,6 +166,28 @@ class HttpControllersTest < Minitest::Test
     assert_match(/\A\d+\z/, headers['X-Server-Time'])
   end
 
+  def test_sealed_answers_carry_the_server_time
+    now = Time.now.to_i
+    seen = []
+    transport = lambda do |path, ciphertext|
+      status, headers, body = HttpRig.response(path, ciphertext)
+      seen << [path, status, headers['X-Server-Time']]
+      [status, body]
+    end
+    client = GraphqlEncrypted::Client.new(origin: TestKeys::AUDIENCE, public_key: TestKeys::SERVER.public_key.to_pem, pin: TestKeys::PIN, state_file: File.join(@directory, 'timed.json'), transport: transport)
+
+    client.public_request('/rig/config', { name: 'probe' })
+    client.call(LOGIN, {})
+    client.call(GRAPHQL, { query: MUTATION })
+
+    assert_equal ['/rig/config', LOGIN, GRAPHQL], seen.map(&:first)
+    seen.each do |path, status, time|
+      assert_equal 200, status, path
+      assert_match(/\A\d+\z/, time, path)
+      assert_in_delta now, time.to_i, 5, path
+    end
+  end
+
   def test_every_other_refusal_has_no_server_time
     stale = Time.now.to_i - 500
     refusals = {

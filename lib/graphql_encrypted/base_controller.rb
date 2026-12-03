@@ -38,7 +38,9 @@ class GraphqlEncrypted::BaseController < ActionController::API
     data = open_envelope(raw, fields)
     return head :bad_request unless data
 
-    render plain: yield(data), content_type: MEDIA_TYPE
+    body = yield(data)
+    mark_server_time
+    render plain: body, content_type: MEDIA_TYPE
   rescue KeyError, ActiveRecord::ActiveRecordError => e
     GraphqlEncrypted.report(e)
     head :service_unavailable
@@ -51,10 +53,14 @@ class GraphqlEncrypted::BaseController < ActionController::API
   def open_envelope(raw, fields)
     GraphqlEncrypted::Envelope.open(raw, method: request.request_method, path: request.path, fields: fields)
   rescue GraphqlEncrypted::Envelope::StaleIssuedAt
-    response.headers[SERVER_TIME_HEADER] = Time.now.to_i.to_s
+    mark_server_time
     nil
   rescue JSON::JWT::Exception, JSON::ParserError, ArgumentError
     nil
+  end
+
+  def mark_server_time
+    response.headers[SERVER_TIME_HEADER] = Time.now.to_i.to_s
   end
 
   def report_request(session, data)
