@@ -17,7 +17,10 @@ class GraphqlEncrypted::Configuration
     @expected_errors = []
     @body_tags = {}
     @refuse_headers = []
-    @limits = { session_start: Limit.new(limit: 30, window: 10.minutes, enabled: true) }
+    @limits = {
+      session_start: Limit.new(limit: 30, window: 10.minutes, enabled: true),
+      session_read: Limit.new(limit: 5000, window: 15.minutes, enabled: true)
+    }
     @payload_paths = ['/']
     @payload_failure_context = ->(_request) { {} }
     @cable_path = '/cable'

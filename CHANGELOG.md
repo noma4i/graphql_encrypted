@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- A read no longer locks or writes the session row. `Session#admit_read` checks that the session is live with an unlocked query and claims the request id in the configured cache (`cache.write` with `unless_exist: true`, keyed digest of the credential digest and the request id). The claim lasts through the last second the envelope accepts (`issuedAt` plus the past limit, inclusive). A concurrent write on the same session no longer delays a read.
+- A cache that answers nil to the claim raises KeyError, which the endpoint answers with HTTP 503. A claimed id answers REPLAYED_REQUEST.
+- Add the `session_read` limit, 5000 reads per 15 minutes per session, declared by default. It is checked before the claim, so the number of retained ids stays bounded. At the limit a previously claimed id still answers REPLAYED_REQUEST and any other read answers RATE_LIMITED.
+- Rolling deploy: the `read_requests` column stays and is only read. Ids that an older release recorded there are refused until they expire. Nothing writes the column. Keep it: drop it only after every process runs a later release that stops reading it and the earlier ids have expired. The cache must be shared by all processes and must not evict claims (Redis with no eviction policy for these keys).
+- Remove `Session::READ_LOG_LIMIT`.
+
 ## 0.1.0 (unreleased)
 
 - A resend of an accepted write gets its stored answer before the persisted query lookup, so it survives a query store that lost the hash; a miss is answered after the sequence checks and still does not spend the sequence (`Session#exchange` takes `admit:`).

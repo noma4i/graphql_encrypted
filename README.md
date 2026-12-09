@@ -16,7 +16,7 @@ Requires Ruby 3.3+, Rails 7.1+, graphql-ruby 2.3+ and `openssl` 3.2+ (raw X25519
 ## Installation
 
 ```ruby
-gem 'graphql_encrypted', github: 'noma4i/graphql_encrypted', tag: 'v0.1.0'
+gem 'graphql_encrypted', github: 'noma4i/graphql_encrypted', tag: 'v0.1.1'
 ```
 
 The gem is published only on GitHub, not on RubyGems. Pin a release tag; `branch: 'master'` follows the latest commit.
@@ -57,16 +57,16 @@ end
 | `private_key` | PEM of the server RSA key, at least 3072 bits. |
 | `audience` | Origin the clients address, for example `https://api.example.com`. |
 | `persisted_query_store` | Object with `fetch_query(sha)` and `save_query(sha, query)`. |
-| `issued_at_drift` | Seconds an `issuedAt` may differ from the server clock, in the past and in the future. `nil` by default: 120 seconds in the past, 30 in the future. A read is remembered against replay until `issuedAt` plus the past limit. |
+| `issued_at_drift` | Seconds an `issuedAt` may differ from the server clock, in the past and in the future. `nil` by default: 120 seconds in the past, 30 in the future. A read is remembered against replay until `issuedAt` plus the past limit, inclusive. |
 | `refuse_headers` | Headers that make a request invalid, on top of `Authorization` and `Cookie`: credentials live inside the envelope only. |
 | `payload_secret` | Shared secret of `GraphqlEncrypted::PayloadMiddleware` (string or callable, read on every request); a blank one raises KeyError. |
 | `payload_paths` | Paths the middleware serves, `['/']` by default. |
 | `payload_failure_context` | Callable `request -> Hash` (default `{}`) with the values of the application added to the Sentry warning for a payload that cannot be decrypted. |
 | `error_reporter` | Called with errors that make an endpoint answer 503. |
 | `key_generator` | Object with `generate_key(salt, size)`, for `Secrets` and `Limiter`. |
-| `cache` | Cache store with `increment` and `write`, for `Limiter`. |
+| `cache` | Cache store with `increment`, `write` (with `unless_exist:`) and `exist?`, for `Limiter` and the replay claim of reads. Share it between all processes and set no eviction for it (Redis `maxmemory-policy noeviction`): an evicted claim lets a read run twice. A cache that answers nil to the claim makes the endpoint answer 503. |
 | `logger` | Logger that answers `silence` (requests run with it silenced below WARN). The socket journal writes to it: a logger whose `info` takes a message and a payload (SemanticLogger) gets them apart, any other logger (`Logger`, `ActiveSupport::Logger`) gets one line, the name and the payload as JSON. |
-| `limit` | `config.limit :name, limit:, window:, enabled:` declares a counter of `Limiter`. `session_start` (30 per 10 minutes per remote address) is declared by default: it bounds the sessions that unauthenticated first requests create. |
+| `limit` | `config.limit :name, limit:, window:, enabled:` declares a counter of `Limiter`. `session_start` (30 per 10 minutes per remote address) is declared by default: it bounds the sessions that unauthenticated first requests create. `session_read` (5000 per 15 minutes per session) is declared by default: it bounds the read ids kept in the cache; past it a claimed id answers `REPLAYED_REQUEST` and any other read `RATE_LIMITED`. |
 | `with_user` | Callable `(user, &run)` that wraps GraphQL execution, for a current-user holder. |
 | `sentry`, `sentry_namespace` | Switch the Sentry adapter on; the namespace names the marker tag and the context. |
 | `filter_parameters` | Extra keys filtered from reported values, on top of the built-in secret keys. |
@@ -143,7 +143,7 @@ The session model keeps the sequence log. Include `GraphqlEncrypted::Session` in
 | `sequence` | bigint, not null, default 0 | Last accepted write. |
 | `request_digest` | string | Digest of the last accepted write. |
 | `encrypted_response` | text | Sealed answer of the last accepted write. |
-| `read_requests` | json or jsonb, not null, default `{}` | Request ids of reads still inside the time window. |
+| `read_requests` | json or jsonb, not null, default `{}` | Read-only bridge for one release: request ids that an older release recorded are refused until they expire. Nothing writes it since 0.1.1; 0.1.1 still reads it, so keep the column. Drop it only after every process runs a later release that stops reading it and the ids recorded earlier have expired. |
 
 ```ruby
 class CreateSessions < ActiveRecord::Migration[8.1]

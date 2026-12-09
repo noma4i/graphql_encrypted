@@ -13,8 +13,6 @@
 module GraphqlEncrypted::Session
   extend ActiveSupport::Concern
 
-  READ_LOG_LIMIT = 5000
-
   REVOCATIONS = ObjectSpace::WeakKeyMap.new
 
   included do
@@ -93,19 +91,29 @@ module GraphqlEncrypted::Session
     end
   end
 
-  # Remembers the requestId of a read until its envelope expires. Answers nil when the read is admitted, REPLAYED_REQUEST for a replay or an
-  # ended session and RATE_LIMITED when READ_LOG_LIMIT reads are still remembered; the log does not grow in the last two cases.
+  # Admits a read once per requestId without a write or a row lock. Answers nil when the read is admitted, REPLAYED_REQUEST for a replay, an
+  # ended or deleted session and RATE_LIMITED past the +session_read+ limit of the session; raises KeyError when the cache cannot tell.
+  # @note The claim lives in the configured cache until the last second the envelope accepts (issuedAt + Envelope.past_limit, inclusive). Ids
+  #   that an older release wrote to +read_requests+ are still refused until they expire; nothing writes the column now.
   def admit_read(data)
-    with_lock do
-      now = Time.now.to_i
-      active = read_requests.select { |_id, expires_at| expires_at >= now }
-      next 'REPLAYED_REQUEST' if ended_at || active.key?(data['requestId'])
-      next 'RATE_LIMITED' if active.size >= READ_LOG_LIMIT
+    request_id = data['requestId']
+    expires_at = data['issuedAt'] + GraphqlEncrypted::Envelope.past_limit
+    now = Time.now.to_i
 
-      active[data['requestId']] = data['issuedAt'] + GraphqlEncrypted::Envelope.past_limit
-      update!(read_requests: active)
-      nil
+    return 'REPLAYED_REQUEST' unless self.class.exists?(id: id, ended_at: nil)
+    return 'REPLAYED_REQUEST' if expires_at < now || read_requests[request_id].to_i >= now
+
+    cache = GraphqlEncrypted.setting(:cache)
+    key = "graphql_encrypted:read:#{GraphqlEncrypted::Secrets.digest('read.request', credential_digest, request_id)}"
+
+    unless GraphqlEncrypted::Limiter.take?(:session_read, credential_digest)
+      return cache.exist?(key) ? 'REPLAYED_REQUEST' : 'RATE_LIMITED'
     end
+
+    claimed = cache.write(key, true, unless_exist: true, expires_in: expires_at - now + 1)
+    raise KeyError, 'The read replay cache did not answer the claim' if claimed.nil?
+
+    claimed ? nil : 'REPLAYED_REQUEST'
   end
 
   # Returns the record to attributes read before a savepoint that was rolled back, so nothing the savepoint changed in memory reaches a later save
