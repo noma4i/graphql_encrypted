@@ -22,9 +22,16 @@ class LimiterTest < Minitest::Test
 
   def setup
     configure(key_generator: ActiveSupport::KeyGenerator.new('test-secret-key-base'), cache: ActiveSupport::Cache::MemoryStore.new)
+    @saved_limits = GraphqlEncrypted.configuration.limits.dup
     GraphqlEncrypted.configuration.limits.clear
 
     GraphqlEncrypted.configuration.limit :sign_in, limit: 3, window: 5.minutes
+  end
+
+  def teardown
+    GraphqlEncrypted.configuration.limits.replace(@saved_limits)
+
+    super
   end
 
   def test_attempts_up_to_the_limit_pass_and_the_next_one_is_refused

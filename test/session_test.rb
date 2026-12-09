@@ -3,6 +3,10 @@ require 'test_helper'
 class SessionTest < Minitest::Test
   Cable = GraphqlEncrypted::Cable
 
+  def setup
+    configure(cache: ActiveSupport::Cache::MemoryStore.new, key_generator: ActiveSupport::KeyGenerator.new('test-secret-key-base'))
+  end
+
   def test_a_sequence_runs_once_and_its_resend_gets_the_same_ciphertext
     session = start_session
     data = request_data('sequence' => 1)
@@ -64,45 +68,59 @@ class SessionTest < Minitest::Test
     assert_equal 'REPLAYED_REQUEST', session.admit_read(data)
   end
 
-  def test_a_read_is_remembered_for_the_past_limit
-    session = start_session
-    data = request_data('sequence' => nil)
-    session.admit_read(data)
-
-    assert_equal data['issuedAt'] + 120, session.reload.read_requests[data['requestId']]
-
+  def test_a_future_read_is_remembered_through_its_last_valid_second
     configure(issued_at_drift: 900)
-    other = request_data('sequence' => nil, 'requestId' => SecureRandom.uuid)
-    session.admit_read(other)
+    travel_to(Time.at(1_800_000_000))
+    session = start_session
+    data = request_data('sequence' => nil, 'issuedAt' => Time.now.to_i + 900)
+    assert_nil session.admit_read(data)
 
-    assert_equal other['issuedAt'] + 900, session.reload.read_requests[other['requestId']]
+    travel 1800.seconds
+    assert_equal 'REPLAYED_REQUEST', Session.find(session.id).admit_read(data)
+
+    travel 1.second
+    assert_nil session.admit_read(data.merge('issuedAt' => Time.now.to_i))
   end
 
   def test_an_ended_session_admits_no_read
     session = start_session
-    session.update!(ended_at: Time.current)
+    Session.find(session.id).update!(ended_at: Time.current)
 
     assert_equal 'REPLAYED_REQUEST', session.admit_read(request_data('sequence' => nil))
   end
 
-  def test_a_full_read_log_refuses_a_new_read_without_growing_and_still_answers_a_replay
+  def test_the_read_limit_refuses_new_ids_and_preserves_replay_answers
+    rules = GraphqlEncrypted.configuration.limits
+    previous = rules.fetch(:session_read)
+    GraphqlEncrypted.configuration.limit(:session_read, limit: 1, window: 1.minute)
     session = start_session
-    expires_at = Time.now.to_i + 1000
-    session.update!(read_requests: (1..Session::READ_LOG_LIMIT).to_h { |index| ["read-#{index}", expires_at] })
+    data = request_data('sequence' => nil)
+    assert_nil session.admit_read(data)
 
-    assert_equal 'RATE_LIMITED', session.admit_read(request_data('sequence' => nil, 'requestId' => 'one-more'))
-    assert_equal Session::READ_LOG_LIMIT, session.reload.read_requests.size
-
-    assert_equal 'REPLAYED_REQUEST', session.admit_read(request_data('sequence' => nil, 'requestId' => 'read-1'))
+    assert_equal 'RATE_LIMITED', session.admit_read(request_data('sequence' => nil))
+    assert_equal 'REPLAYED_REQUEST', session.admit_read(data)
+    assert_empty session.reload.read_requests
+  ensure
+    rules[:session_read] = previous if previous
   end
 
-  def test_expired_reads_leave_room_in_a_full_read_log
+  def test_reads_honor_unexpired_sql_ids_during_the_transition_without_writing_back
     session = start_session
-    session.update!(read_requests: (1..Session::READ_LOG_LIMIT).to_h { |index| ["read-#{index}", Time.now.to_i - 1] })
+    current = request_data('sequence' => nil)
+    expired = request_data('sequence' => nil)
+    log = { current['requestId'] => Time.now.to_i + 60, expired['requestId'] => Time.now.to_i - 1 }
+    session.update!(read_requests: log)
 
-    assert_nil session.admit_read(request_data('sequence' => nil, 'requestId' => 'fresh'))
+    assert_equal 'REPLAYED_REQUEST', session.admit_read(current)
+    assert_nil session.admit_read(expired)
+    assert_equal log, session.reload.read_requests
+  end
 
-    assert_equal ['fresh'], session.reload.read_requests.keys
+  def test_a_read_that_expires_before_admission_is_refused
+    session = start_session
+    data = request_data('sequence' => nil, 'issuedAt' => Time.now.to_i - 121)
+
+    assert_equal 'REPLAYED_REQUEST', session.admit_read(data)
   end
 
   def test_a_credential_finds_its_session_by_digest_only

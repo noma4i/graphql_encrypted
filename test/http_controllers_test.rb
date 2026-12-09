@@ -125,6 +125,22 @@ class HttpControllersTest < Minitest::Test
     assert_equal 1, HttpRigSchema.reads
   end
 
+  def test_a_read_with_an_unavailable_replay_cache_does_not_reach_graphql
+    @client.call(LOGIN, {})
+    rules = GraphqlEncrypted.configuration.limits
+    previous = rules.fetch(:session_read)
+    GraphqlEncrypted.configuration.limit(:session_read, limit: previous.limit, window: previous.window, enabled: false)
+    cache = mock('unavailable replay cache')
+    cache.expects(:write).with { |_key, value, **options| value == true && options[:unless_exist] }.returns(nil)
+    configure(cache: cache)
+
+    assert_raises(GraphqlEncrypted::Client::Retryable) { @client.call(GRAPHQL, { query: '{ ok }' }, read: true) }
+
+    assert_equal 0, HttpRigSchema.reads
+  ensure
+    rules[:session_read] = previous if previous
+  end
+
   def test_a_public_answer_is_bound_to_the_request_that_asked
     answer = @client.public_request('/rig/config', { name: 'probe' })
 
