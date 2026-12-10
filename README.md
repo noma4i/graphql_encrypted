@@ -16,7 +16,7 @@ Requires Ruby 3.3+, Rails 7.1+, graphql-ruby 2.3+ and `openssl` 3.2+ (raw X25519
 ## Installation
 
 ```ruby
-gem 'graphql_encrypted', github: 'noma4i/graphql_encrypted', tag: 'v0.1.1'
+gem 'graphql_encrypted', github: 'noma4i/graphql_encrypted', tag: 'v0.2.0'
 ```
 
 The gem is published only on GitHub, not on RubyGems. Pin a release tag; `branch: 'master'` follows the latest commit.

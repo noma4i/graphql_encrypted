@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+
+- Track confirmed cable subscriptions and inbound freshness for delivery decisions, including session presence and revocation.
+
 ## 0.1.1
 
 - A read no longer locks or writes the session row. `Session#admit_read` checks that the session is live with an unlocked query and claims the request id in the configured cache (`cache.write` with `unless_exist: true`, keyed digest of the credential digest and the request id). The claim lasts through the last second the envelope accepts (`issuedAt` plus the past limit, inclusive). A concurrent write on the same session no longer delays a read.
@@ -10,7 +14,6 @@
 
 ## 0.1.0 (unreleased)
 
-- Track confirmed cable subscriptions and inbound freshness for delivery decisions, including session presence and revocation.
 - A resend of an accepted write gets its stored answer before the persisted query lookup, so it survives a query store that lost the hash; a miss is answered after the sequence checks and still does not spend the sequence (`Session#exchange` takes `admit:`).
 - Logout bypasses the sequence check: any sequence or none ends the session once (the sign-out handler runs once) and answers `{ revoked: true }` with the client's own sequence, so a client that lost its pending write can still sign out. Unknown credential stays UNAUTHENTICATED.
 - Add the session method `connect_presence`, called after a cable hello; `touch_presence` stays for pings.
