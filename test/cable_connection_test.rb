@@ -26,6 +26,26 @@ class CableConnectionTest < Minitest::Test
     end
   end
 
+  def test_remote_and_server_close_remove_delivery_state_immediately
+    [1006, Close::NORMAL].each do |code|
+      peer = ready_peer
+      peer.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }')
+      state = -> { Cable.subscription_state(user_id: peer.session.user_id, topic: 'tick') }
+      assert_equal :live, state.call
+      code == 1006 ? peer.connection.on_close('remote', code) : peer.connection.close_with(code)
+      assert_equal :absent, state.call
+    end
+  end
+
+  def test_redis_failure_during_close_preserves_the_first_close_code
+    peer = ready_peer
+    Cable::DeliverySubscriptions.stubs(:close).raises(Cable::Rejected.new(Close::UNAVAILABLE))
+    peer.connection.close_with(Close::NORMAL)
+    peer.connection.close_with(Close::UNAVAILABLE)
+    assert_equal [Close::NORMAL, ''], peer.socket.closed
+    assert_equal Close::NORMAL, peer.connection.closing_code
+  end
+
   def test_unsubscribe_closes_the_transport_and_later_commands_are_ignored
     peer = ready_peer
     peer.connection.receive(JSON.generate(command: 'unsubscribe', identifier: CableRig::IDENTIFIER))

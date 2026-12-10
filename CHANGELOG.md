@@ -10,6 +10,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Track confirmed cable subscriptions and inbound freshness for delivery decisions, including session presence and revocation.
 - A resend of an accepted write gets its stored answer before the persisted query lookup, so it survives a query store that lost the hash; a miss is answered after the sequence checks and still does not spend the sequence (`Session#exchange` takes `admit:`).
 - Logout bypasses the sequence check: any sequence or none ends the session once (the sign-out handler runs once) and answers `{ revoked: true }` with the client's own sequence, so a client that lost its pending write can still sign out. Unknown credential stays UNAUTHENTICATED.
 - Add the session method `connect_presence`, called after a cable hello; `touch_presence` stays for pings.

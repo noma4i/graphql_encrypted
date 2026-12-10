@@ -48,6 +48,21 @@ class CableChannelLeaseTest < Minitest::Test
     assert_equal 1, lease_size(peer.session)
   end
 
+  def test_closing_one_session_keeps_another_session_live
+    first = ready_peer
+    credential = new_credential
+    session = start_cable_session(credential: credential)
+    session.update!(user: first.session.user)
+    second = ready_peer(credential: credential, session: session)
+    [first, second].each { |peer| peer.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }') }
+    state = -> { GraphqlEncrypted::Cable.subscription_state(user_id: first.session.user_id, topic: 'tick') }
+    assert_equal :live, state.call
+    first.connection.close_with(Close::NORMAL)
+    assert_equal :live, state.call
+    second.connection.close_with(Close::NORMAL)
+    assert_equal :absent, state.call
+  end
+
   def test_a_hello_that_arrives_late_cannot_exceed_the_connection_limit
     credential = new_credential
     session = start_cable_session(credential: credential)

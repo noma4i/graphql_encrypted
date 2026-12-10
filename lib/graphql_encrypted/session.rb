@@ -136,7 +136,16 @@ module GraphqlEncrypted::Session
     entries = REVOCATIONS[connection] ||= []
     entries.reject! { |entry_transaction, _plans| entry_transaction.state.rolledback? }
     entry = entries.find { |entry_transaction, _plans| entry_transaction.equal?(transaction) } || entries.push([transaction, []]).last
-    entry.last << [id, reason]
+    users = if has_attribute?(:user_id)
+      if reason == GraphqlEncrypted::Cable::Codes::Reason::RECONNECT
+        [user_id_before_last_save].compact
+      else
+        [user_id, (user_id_before_last_save if saved_change_to_user_id?)].compact
+      end
+    else
+      []
+    end
+    entry.last << [id, reason, users]
 
     ActiveRecord.after_all_transactions_commit { publish_revocations(connection) }
   end
@@ -147,8 +156,17 @@ module GraphqlEncrypted::Session
     surviving = entries.reject { |transaction, _plans| transaction.state.rolledback? }.flat_map(&:last)
 
     surviving.group_by(&:first).each do |id, entries_of_session|
-      reasons = entries_of_session.map(&:last)
+      reasons = entries_of_session.map { |entry| entry[1] }
       reason = reasons.include?(GraphqlEncrypted::Cable::Codes::Reason::LOGGED_OUT) ? GraphqlEncrypted::Cable::Codes::Reason::LOGGED_OUT : reasons.first
+      entries_of_session.flat_map(&:last).uniq.each do |user_id|
+        if reason == GraphqlEncrypted::Cable::Codes::Reason::LOGGED_OUT
+          GraphqlEncrypted::Cable::DeliverySubscriptions.end_session(user_id: user_id, session_id: id)
+        else
+          GraphqlEncrypted::Cable::DeliverySubscriptions.detach_session(user_id: user_id, session_id: id)
+        end
+      rescue GraphqlEncrypted::Cable::Rejected
+        nil
+      end
       GraphqlEncrypted::Cable::Revoke.session(id, reason: reason)
     end
   end

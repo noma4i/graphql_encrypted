@@ -1,6 +1,8 @@
 require 'test_helper'
 
 class SessionTest < Minitest::Test
+  include CableSupport
+  include CableRig
   Cable = GraphqlEncrypted::Cable
 
   def setup
@@ -24,6 +26,69 @@ class SessionTest < Minitest::Test
     assert_equal({ 'done' => true }, open_answer(first, data)['body'])
 
     assert_equal 1, open_answer(first, data)['sequence']
+  end
+
+  def test_delivery_invalidation_waits_for_commit_and_keeps_other_sessions
+    install_rig
+    first_credential = new_credential
+    first_session = CableSession.create!(user: CableUser.create!, credential_digest: Digest::SHA256.hexdigest(first_credential), authenticated_at: Time.current)
+    first = ready_peer(credential: first_credential, session: first_session)
+    credential = new_credential
+    second_session = CableSession.create!(user: first.session.user, credential_digest: Digest::SHA256.hexdigest(credential), authenticated_at: Time.current)
+    second = ready_peer(credential: credential, session: second_session)
+    first.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }')
+    second.send_frame(:subscribe, id: 'stop', query: 'subscription { stop { value } }')
+    user_id = first.session.user_id
+    state = -> { Cable.subscription_state(user_id: user_id, topic: 'tick') }
+    CableSession.transaction do
+      first.session.update!(ended_at: Time.current)
+      assert_equal :live, state.call
+      raise ActiveRecord::Rollback
+    end
+    assert_equal :live, state.call
+    first.session.reload.update!(ended_at: Time.current)
+    assert_equal :absent, state.call
+    assert_equal :live, Cable.subscription_state(user_id: user_id, topic: 'stop')
+  ensure
+    remove_rig
+  end
+
+  def test_user_replacement_invalidates_only_the_previous_identity
+    install_rig
+    credential = new_credential
+    session = CableSession.create!(user: CableUser.create!, credential_digest: Digest::SHA256.hexdigest(credential), authenticated_at: Time.current)
+    peer = ready_peer(credential: credential, session: session)
+    peer.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }')
+    old_user = session.user_id
+    new_user = CableUser.create!
+    session.update!(user: new_user)
+    replacement = ready_peer(credential: credential, session: session)
+    replacement.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }')
+    assert_equal :absent, Cable.subscription_state(user_id: old_user, topic: 'tick')
+    assert_equal :live, Cable.subscription_state(user_id: new_user.id, topic: 'tick')
+    session.update!(user_id: old_user)
+    returned = ready_peer(credential: credential, session: session)
+    returned.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }')
+    assert_equal :live, Cable.subscription_state(user_id: old_user, topic: 'tick')
+    returned.connection.close_with(Cable::Codes::Close::NORMAL)
+    assert_equal :absent, Cable.subscription_state(user_id: old_user, topic: 'tick')
+  ensure
+    remove_rig
+  end
+
+  def test_logout_with_a_user_change_invalidates_the_previous_identity_before_broadcast
+    install_rig
+    credential = new_credential
+    session = CableSession.create!(user: CableUser.create!, credential_digest: Digest::SHA256.hexdigest(credential), authenticated_at: Time.current)
+    peer = ready_peer(credential: credential, session: session)
+    peer.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }')
+    old_user = session.user_id
+    Cable::Revoke.expects(:session).with(session.id, reason: Cable::Codes::Reason::LOGGED_OUT).once
+    session.update!(user: CableUser.create!, ended_at: Time.current)
+    assert_nil peer.socket.closed
+    assert_equal :absent, Cable.subscription_state(user_id: old_user, topic: 'tick')
+  ensure
+    remove_rig
   end
 
   def test_the_same_sequence_with_another_request_conflicts

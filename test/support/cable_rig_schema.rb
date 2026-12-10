@@ -56,6 +56,26 @@ class CableRigSchema < GraphQL::Schema
     end
   end
 
+  class Scoped < GraphQL::Schema::Subscription
+    argument :chat_id, ID, required: false, as: :room
+    field :value, String, null: false
+
+    def subscribe(room: nil)
+      :no_response
+    end
+
+    def update(room: nil)
+      { value: object.fetch(:value) }
+    end
+  end
+
+  class ManualScoped < Scoped
+    def subscribe(room: nil)
+      write_subscription
+      :no_response
+    end
+  end
+
   class Explode < GraphQL::Schema::Subscription
     field :value, String, null: false
 
@@ -70,6 +90,8 @@ class CableRigSchema < GraphQL::Schema
     field :tick, subscription: Tick
     field :stop, subscription: Stop
     field :explode, subscription: Explode
+    field :scoped, subscription: Scoped
+    field :manual_scoped, subscription: ManualScoped
   end
 
   query Query

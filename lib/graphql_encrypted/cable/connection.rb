@@ -40,6 +40,7 @@ class GraphqlEncrypted::Cable::Connection < ActionCable::Connection::Base
   end
 
   def on_close(reason, code)
+    close_delivery
     Journal.event('closed', connection_id: connection_id, session_id: session_id, user_id: user_id, code: closing_code || code,
                             reason: reason.to_s.squish.first(Journal::MESSAGE_LENGTH).presence, initiator: closing_code ? 'server' : 'client')
 
@@ -49,6 +50,7 @@ class GraphqlEncrypted::Cable::Connection < ActionCable::Connection::Base
   def disconnect
     @hello_deadline&.cancel
     @refusal_task&.cancel
+    close_delivery
     release_places
 
     Journal.event('disconnect', connection_id: connection_id, session_id: session_id, user_id: user_id)
@@ -123,6 +125,7 @@ class GraphqlEncrypted::Cable::Connection < ActionCable::Connection::Base
   def close_with(code, reason = '')
     return if @state_lock.synchronize { @closing_code ? true : (@closing_code = code) && false }
 
+    close_delivery
     websocket.close(code, reason)
 
     Journal.event('close', connection_id: connection_id, code: code)
@@ -180,6 +183,12 @@ class GraphqlEncrypted::Cable::Connection < ActionCable::Connection::Base
   end
 
   private
+
+  def close_delivery
+    GraphqlEncrypted::Cable::DeliverySubscriptions.close(user_id: user_id, connection_id: connection_id) if user_id
+  rescue GraphqlEncrypted::Cable::Rejected
+    Journal.event('release_failed', connection_id: connection_id)
+  end
 
   def hello_overdue?
     !authenticated? && @state != :refused && Time.current - opened_at >= Limits.hello_deadline

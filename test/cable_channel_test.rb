@@ -9,6 +9,7 @@ class CableChannelTest < Minitest::Test
   EXPLODE = 'subscription { explode { value } }'.freeze
 
   def setup
+    freeze_time
     install_rig
     @peer = ready_peer
   end
@@ -30,6 +31,76 @@ class CableChannelTest < Minitest::Test
     assert_equal([%w[next tick]], frames.map { |frame| [frame['t'], frame['id']] })
 
     assert_equal({ 'tick' => { 'value' => 'one' } }, frames.first.dig('result', 'data'))
+  end
+
+  def test_delivery_tracks_confirmed_arguments_and_reused_wire_ids
+    user_id = @peer.session.user_id
+    state = ->(args) { GraphqlEncrypted::Cable.subscription_state(user_id: user_id, topic: 'scoped', arguments: args) }
+    assert_equal :absent, state.call(chatId: 'A')
+    @peer.send_frame(:subscribe, id: 'bad', query: 'subscription { missing }')
+    assert_equal :absent, state.call(chatId: 'A')
+    @peer.send_frame(:subscribe, id: 'a', query: 'subscription { scoped(chatId: "A") { value } }')
+    assert_equal :live, state.call(chatId: 'A')
+    assert_equal :absent, state.call(chatId: 'B')
+    old = @peer.connection.channel.instance_variable_get(:@entries)['a']
+    @peer.send_frame(:unsubscribe, id: 'a')
+    @peer.send_frame(:subscribe, id: 'a', query: 'subscription { scoped { value } }')
+    @peer.connection.channel.send(:teardown, old)
+    assert_equal :live, state.call(chatId: 'B')
+    @peer.send_frame(:unsubscribe, id: 'a')
+    assert_equal :absent, state.call(chatId: 'B')
+  end
+
+  def test_delivery_does_not_refresh_on_ticks_or_outgoing_and_requires_online_inbound
+    configure(cable_limits: { idle_deadline: 1.day })
+    @peer.send_frame(:subscribe, id: 'tick', query: TICK)
+    state = -> { GraphqlEncrypted::Cable.subscription_state(user_id: @peer.session.user_id, topic: 'tick') }
+    assert_equal :live, state.call
+    travel(GraphqlEncrypted::Cable::Limits.delivery_freshness)
+    @peer.connection.channel.tick
+    trigger_tick('outgoing')
+    assert_equal :absent, state.call
+    GraphqlEncrypted::Cable.set_session_online(user_id: @peer.session.user_id, session_id: @peer.session.id, online: false)
+    @peer.send_frame(:ping, ts: 1)
+    assert_equal :absent, state.call
+    GraphqlEncrypted::Cable.set_session_online(user_id: @peer.session.user_id, session_id: @peer.session.id, online: true)
+    assert_equal :absent, state.call
+    @peer.send_frame(:ping, ts: 2)
+    assert_equal :live, state.call
+  end
+
+  def test_manual_subscription_is_registered_with_its_graphql_arguments
+    state = ->(room) { GraphqlEncrypted::Cable.subscription_state(user_id: @peer.session.user_id, topic: 'manualScoped', arguments: { chatId: room }) }
+    @peer.send_frame(:subscribe, id: 'manual', query: 'subscription { manualScoped(chatId: "A") { value } }')
+    assert_equal [%w[subscribed manual]], @peer.summary
+    assert_equal :live, state.call('A')
+    assert_equal :absent, state.call('B')
+    @peer.send_frame(:unsubscribe, id: 'manual')
+    assert_equal :absent, state.call('A')
+  end
+
+  def test_failed_registry_unsubscribe_closes_socket_and_invalidates_delivery
+    state = -> { GraphqlEncrypted::Cable.subscription_state(user_id: @peer.session.user_id, topic: 'scoped', arguments: { chatId: 'A' }) }
+    @peer.send_frame(:subscribe, id: 'scope', query: 'subscription { scoped(chatId: "A") { value } }')
+    assert_equal :live, state.call
+    GraphqlEncrypted::Cable::DeliverySubscriptions.expects(:unsubscribe).once.raises(GraphqlEncrypted::Cable::Rejected.new(GraphqlEncrypted::Cable::Codes::Close::UNAVAILABLE))
+    @peer.send_frame(:unsubscribe, id: 'scope')
+    assert_equal [GraphqlEncrypted::Cable::Codes::Close::UNAVAILABLE, ''], @peer.socket.closed
+    assert_empty CableRigSchema.subscriptions.live
+    assert_equal :absent, state.call
+    @peer.socket.expects(:close).never
+    @peer.send_frame(:ping, ts: 1)
+    assert_equal :absent, state.call
+  end
+
+  def test_registry_refusal_does_not_prevent_teardown_of_any_subscription
+    @peer.send_frame(:subscribe, id: 'tick', query: TICK)
+    @peer.send_frame(:subscribe, id: 'stop', query: STOP)
+    assert_equal 2, CableRigSchema.subscriptions.live.size
+    GraphqlEncrypted::Cable::DeliverySubscriptions.stubs(:unsubscribe).raises(GraphqlEncrypted::Cable::Rejected.new(GraphqlEncrypted::Cable::Codes::Close::UNAVAILABLE))
+    @peer.connection.send(:handle_close)
+    assert_empty CableRigSchema.subscriptions.live
+    assert pubsub.live.values.all?(&:empty?)
   end
 
   def test_with_update_logging_each_written_update_names_its_connection_and_field_and_without_it_nothing_is_logged
@@ -81,6 +152,9 @@ class CableChannelTest < Minitest::Test
     @peer.new_frames
 
     CableRigSchema.subscriptions.trigger(:stop, {}, { final: false })
+
+    assert_equal :absent, GraphqlEncrypted::Cable.subscription_state(user_id: @peer.session.user_id, topic: 'stop')
+    assert_equal :live, GraphqlEncrypted::Cable.subscription_state(user_id: @peer.session.user_id, topic: 'tick')
 
     assert_equal [%w[complete stop]], @peer.summary
     assert_nil @peer.socket.closed

@@ -17,6 +17,17 @@ module GraphqlEncrypted::Cable::DeliverySubscriptions
         if redis.call('HGET', key, 'session') == session then callback(key) end
       end
     end
+    local function close_record(key)
+      if redis.call('EXISTS', key) == 1 then
+        redis.call('DEL', key)
+        redis.call('HSET', key, 'closed', '1')
+        redis.call('EXPIRE', key, ARGV[7])
+      end
+    end
+    if action == 'detach' then
+      records_for_session(close_record)
+      return 1
+    end
     if action == 'online' or action == 'offline' or action == 'end' then
       local state_key = session_prefix .. session
       local previous = redis.call('HGET', state_key, 'status')
@@ -26,20 +37,12 @@ module GraphqlEncrypted::Cable::DeliverySubscriptions
       redis.call('EXPIRE', state_key, ARGV[12])
       if action == 'offline' and previous ~= 'offline' then redis.call('HINCRBY', state_key, 'generation', 1) end
       if action == 'end' then
-        records_for_session(function(key)
-          redis.call('DEL', key)
-          redis.call('HSET', key, 'closed', '1')
-          redis.call('EXPIRE', key, ARGV[7])
-        end)
+        records_for_session(close_record)
       end
       return 1
     end
     if action == 'close' then
-      if redis.call('EXISTS', record) == 1 then
-        redis.call('DEL', record)
-        redis.call('HSET', record, 'closed', '1')
-        redis.call('EXPIRE', record, ARGV[7])
-      end
+      close_record(record)
       return 1
     end
     if action == 'open' then
@@ -130,6 +133,10 @@ module GraphqlEncrypted::Cable::DeliverySubscriptions
 
   def end_session(user_id:, session_id:)
     change('end', user_id, '', session_id)
+  end
+
+  def detach_session(user_id:, session_id:)
+    change('detach', user_id, '', session_id)
   end
 
   def set_session_online(user_id:, session_id:, online:)

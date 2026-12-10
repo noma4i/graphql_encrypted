@@ -18,7 +18,7 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
   Journal = GraphqlEncrypted::Cable::Journal
   Limits = GraphqlEncrypted::Cable::Limits
   Rejected = GraphqlEncrypted::Cable::Rejected
-  Entry = Struct.new(:client_id, :subscription_id, :streams, :status, :pending)
+  Entry = Struct.new(:client_id, :subscription_id, :streams, :status, :pending, :events)
 
   HANDLERS = { 'subscribe' => :open_subscription, 'unsubscribe' => :close_subscription, 'ping' => :answer_ping, 'close' => :close_connection }.freeze
   STREAM_WAIT = 5
@@ -82,6 +82,7 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
       body = @reader.open(data['frame'])
       GraphqlEncrypted::Diagnostics.socket(connection, session: @session, channel: self.class.name, command: body[:t], stream: body[:id], body: body)
       connection.touch_client_frame
+      GraphqlEncrypted::Cable::DeliverySubscriptions.refresh(user_id: @session.user_id, connection_id: connection.connection_id)
       send(HANDLERS.fetch(body[:t]), body)
     end
   end
@@ -173,6 +174,7 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
     open_frames(challenge, result)
     admit_connection
     connection.authenticate!(@session)
+    GraphqlEncrypted::Cable::DeliverySubscriptions.open_connection(user_id: @session.user_id, session_id: @session.id, connection_id: connection.connection_id)
     connection.register_channel(self)
     watch_control_streams
     @maintenance = connection.event_loop.timer(Limits.maintenance_interval.to_f) { connection.worker_pool.async_invoke(self, :tick, connection: connection) }
@@ -213,6 +215,7 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
     Limits.release_pending(connection.remote_ip, connection.connection_id)
 
     Limits.join(session_id: @session.id, user_id: @session.user_id, connection_id: connection.connection_id, opened_at: connection.opened_at).each do |older|
+      GraphqlEncrypted::Cable::DeliverySubscriptions.close(user_id: @session.user_id, connection_id: older)
       GraphqlEncrypted::Cable::Revoke.connection(older, reason: Codes::Reason::SUPERSEDED)
     end
   end
@@ -274,6 +277,10 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
   def start_subscription(entry, body)
     result = @execute_lock.synchronize { execute_collecting(entry, body) }
     entry.subscription_id = result.context[:subscription_id]
+    subscriptions = result.context.namespace(:subscriptions)
+    entry.events = (subscriptions[:events] || []) + (subscriptions[:subscriptions] || {}).values.filter_map do |subscription|
+      subscription.event if subscription.subscription_written?
+    end
     errors = result.to_h['errors']
 
     if errors.present? || entry.subscription_id.nil?
@@ -301,6 +308,18 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
       break if finished
     end
     entry.pending.clear
+
+    unless finished
+      entry.events.each do |event|
+        field = encrypted_schema.subscription.fields.fetch(event.name)
+        arguments = event.arguments.to_h.to_h do |key, value|
+          definition = field.arguments.values.find { |argument| argument.keyword.to_s == key.to_s }
+          [definition.graphql_name, value]
+        end
+        GraphqlEncrypted::Cable::DeliverySubscriptions.confirm(user_id: @session.user_id, connection_id: connection.connection_id,
+                                                               subscription_id: entry.subscription_id, topic: event.name, arguments: arguments)
+      end
+    end
 
     finished ? :finished : :live
   end
@@ -443,8 +462,13 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
 
   def teardown(entry)
     @table_lock.synchronize { entry.status = :closed }
+    begin
+      GraphqlEncrypted::Cable::DeliverySubscriptions.unsubscribe(user_id: @session.user_id, connection_id: connection.connection_id,
+                                                                   subscription_id: entry.subscription_id) if entry.subscription_id
+    rescue Rejected => e
+      connection.close_with(e.code) unless @closed || connection.closing_code
+    end
     encrypted_schema.subscriptions.delete_subscription(entry.subscription_id) if entry.subscription_id
-
     entry.streams.each { |name, handler| remove_stream(name, handler) }
   end
 
