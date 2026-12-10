@@ -277,17 +277,16 @@ class GraphqlEncrypted::Cable::Channel < ActionCable::Channel::Base
   def start_subscription(entry, body)
     result = @execute_lock.synchronize { execute_collecting(entry, body) }
     entry.subscription_id = result.context[:subscription_id]
+    errors = result.to_h['errors']
+    return error_code(errors) if errors.present? || entry.subscription_id.nil?
+    return Codes::Failure::INTERNAL unless await_streams
+
     subscriptions = result.context.namespace(:subscriptions)
     entry.events = (subscriptions[:events] || []) + (subscriptions[:subscriptions] || {}).values.filter_map do |subscription|
       subscription.event if subscription.subscription_written?
     end
-    errors = result.to_h['errors']
 
-    if errors.present? || entry.subscription_id.nil?
-      error_code(errors)
-    elsif !await_streams
-      Codes::Failure::INTERNAL
-    end
+    nil
   end
 
   def announce(entry)

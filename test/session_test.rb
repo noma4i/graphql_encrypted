@@ -53,6 +53,30 @@ class SessionTest < Minitest::Test
     remove_rig
   end
 
+  def test_logout_broadcasts_after_commit_when_delivery_registry_refuses
+    install_rig
+    credential = new_credential
+    session = CableSession.create!(user: CableUser.create!, credential_digest: Digest::SHA256.hexdigest(credential), authenticated_at: Time.current)
+    peer = ready_peer(credential: credential, session: session)
+    peer.send_frame(:subscribe, id: 'tick', query: 'subscription { tick { value } }')
+    messages = []
+    pubsub.subscribe(Cable::Revoke.stream('session', peer.session.id), ->(message) { messages << JSON.parse(message) })
+    Cable::DeliverySubscriptions.expects(:end_session).with(user_id: peer.session.user_id, session_id: peer.session.id).once
+      .raises(Cable::Rejected.new(Cable::Codes::Close::UNAVAILABLE))
+
+    CableSession.transaction do
+      peer.session.update!(ended_at: Time.current)
+      assert_empty messages
+      assert_nil peer.socket.closed
+    end
+
+    assert_equal [{ 'type' => 'revoke', 'reason' => Cable::Codes::Reason::LOGGED_OUT }], messages
+    assert_equal [Cable::Codes::Close::NORMAL, ''], peer.socket.closed
+    assert_equal Cable::Codes::Reason::LOGGED_OUT, peer.new_frames.last['reason']
+  ensure
+    remove_rig
+  end
+
   def test_user_replacement_invalidates_only_the_previous_identity
     install_rig
     credential = new_credential
