@@ -26,6 +26,7 @@ module GraphqlEncrypted::Cable::Limits
     session_check_interval: 60.seconds,
     maintenance_interval: 15.seconds,
     lease_ttl: 45.seconds,
+    delivery_freshness: 40.seconds,
     frames_per_key: 2**20
   }.freeze
 

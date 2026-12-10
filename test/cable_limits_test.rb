@@ -6,6 +6,8 @@ class CableLimitsTest < Minitest::Test
   Close = GraphqlEncrypted::Cable::Codes::Close
   Limits = GraphqlEncrypted::Cable::Limits
   Rejected = GraphqlEncrypted::Cable::Rejected
+  Delivery = GraphqlEncrypted::Cable::DeliverySubscriptions
+  Cable = GraphqlEncrypted::Cable
 
   def setup
     configure_cable
@@ -157,6 +159,132 @@ class CableLimitsTest < Minitest::Test
 
   def test_an_unknown_limit_name_raises
     assert_raises(ArgumentError) { configure(cable_limits: { nope: 1 }) }
+  end
+
+  def delivery_open(session, connection)
+    Limits.join(session_id: session, user_id: 1, connection_id: connection)
+    Delivery.open_connection(user_id: 1, session_id: session, connection_id: connection)
+  end
+
+  def delivery_confirm(connection, id, topic = 'chatActivity', arguments = {})
+    Delivery.confirm(user_id: 1, connection_id: connection, subscription_id: id, topic: topic, arguments: arguments)
+  end
+
+  def delivery_refresh(connection)
+    Delivery.refresh(user_id: 1, connection_id: connection)
+  end
+
+  def delivery_state(arguments = {}, topic: 'chatActivity')
+    Cable.subscription_state(user_id: 1, topic: topic, arguments: arguments)
+  end
+
+  def test_delivery_matches_confirmed_argument_subsets_and_preserves_duplicates
+    assert_equal :absent, delivery_state
+    delivery_open('s', 'c')
+    delivery_confirm('c', 'a', 'chatActivity', { chatId: 'A', filter: { flags: [1, { active: true }] } })
+    delivery_confirm('c', 'b', 'chatActivity', { 'chatId' => 'A' })
+    assert_equal :absent, delivery_state({ chatId: 'A' })
+    delivery_refresh('c')
+    assert_equal :live, delivery_state({ 'chatId' => 'A', 'extra' => 1 })
+    assert_equal :absent, delivery_state({ chatId: 'B' })
+    Delivery.unsubscribe(user_id: 1, connection_id: 'c', subscription_id: 'b')
+    assert_equal :absent, delivery_state({ chatId: 'A' })
+    assert_equal :live, delivery_state({ chatId: 'A', filter: { 'flags' => [1, { 'active' => true }] } })
+    assert_equal :absent, delivery_state({ chatId: 'A', filter: { flags: [1, { active: true, extra: 2 }] } })
+    delivery_confirm('c', 'wildcard')
+    assert_equal :live, delivery_state({ chatId: 'B' })
+    assert_equal :absent, delivery_state({}, topic: 'other')
+  end
+
+  def test_delivery_freshness_is_strict_and_confirm_does_not_refresh
+    freeze_time
+    delivery_open('s', 'c')
+    delivery_refresh('c')
+    frame_time = Time.current
+    delivery_confirm('c', 'a')
+    assert_equal :live, delivery_state
+    travel(Limits.delivery_freshness)
+    assert_equal 40.0, Time.current - frame_time
+    assert_equal :absent, delivery_state
+    delivery_confirm('c', 'b')
+    assert_equal :absent, delivery_state
+    delivery_refresh('c')
+    assert_equal :live, delivery_state
+  end
+
+  def test_delivery_offline_requires_a_new_frame_and_other_sessions_remain_live
+    delivery_open('s1', 'c1')
+    delivery_open('s2', 'c2')
+    %w[c1 c2].each { |id| delivery_confirm(id, 'a'); delivery_refresh(id) }
+    Cable.set_session_online(user_id: 1, session_id: 's1', online: false)
+    delivery_refresh('c1')
+    assert_equal :live, delivery_state
+    Delivery.close(user_id: 1, connection_id: 'c2')
+    assert_equal :absent, delivery_state
+    Cable.set_session_online(user_id: 1, session_id: 's1', online: true)
+    assert_equal :absent, delivery_state
+    delivery_refresh('c1')
+    assert_equal :live, delivery_state
+  end
+
+  def test_delivery_fences_closed_superseded_and_ended_connections
+    configure(cable_limits: { connections_per_session: 1 })
+    delivery_open('s', 'old')
+    delivery_confirm('old', 'a')
+    delivery_refresh('old')
+    travel(1.second)
+    delivery_open('s', 'new')
+    assert_equal :absent, delivery_state
+    delivery_confirm('new', 'a')
+    delivery_refresh('new')
+    Delivery.close(user_id: 1, connection_id: 'old')
+    delivery_refresh('old')
+    Delivery.unsubscribe(user_id: 1, connection_id: 'old', subscription_id: 'a')
+    assert_equal :live, delivery_state
+    Delivery.end_session(user_id: 1, session_id: 's')
+    delivery_refresh('new')
+    delivery_confirm('new', 'b')
+    Cable.set_session_online(user_id: 1, session_id: 's', online: true)
+    assert_equal :absent, delivery_state
+    Delivery.close(user_id: 1, connection_id: 'new')
+    delivery_refresh('new')
+    assert_equal :absent, delivery_state
+  end
+
+  def test_delivery_returns_unknown_for_missing_state_and_redis_errors
+    Limits.join(session_id: 's', user_id: 1, connection_id: 'c')
+    assert_equal :unknown, delivery_state
+    configure(cable_redis: -> { raise Redis::CannotConnectError })
+    Limits.instance_variable_set(:@redis_pid, nil)
+    assert_equal :unknown, delivery_state
+  end
+
+  def test_delivery_live_match_takes_precedence_over_missing_connection_metadata
+    delivery_open('s', 'c')
+    delivery_confirm('c', 'a')
+    delivery_refresh('c')
+    Limits.join(session_id: 'other', user_id: 1, connection_id: 'missing')
+    assert_equal :live, delivery_state
+    assert_equal :unknown, delivery_state({}, topic: 'other')
+  end
+
+  def test_delivery_offline_invalidates_a_revived_lease
+    freeze_time
+    delivery_open('s', 'c')
+    delivery_confirm('c', 'a')
+    delivery_refresh('c')
+    %w[user session].each do |scope|
+      key = Limits.key('lease', scope, scope == 'user' ? 1 : 's')
+      member = Limits.redis.zrange(key, 0, -1).first
+      Limits.redis.zadd(key, Time.current.to_i - 1, member)
+    end
+    Cable.set_session_online(user_id: 1, session_id: 's', online: false)
+    assert Limits.renew(session_id: 's', user_id: 1, connection_id: 'c')
+    delivery_refresh('c')
+    Cable.set_session_online(user_id: 1, session_id: 's', online: true)
+    assert_equal :absent, delivery_state
+    delivery_refresh('c')
+    assert_equal :live, delivery_state
   end
 
   def test_when_redis_is_unavailable_every_limit_call_closes_with_unavailable

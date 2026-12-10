@@ -8,6 +8,13 @@ require 'websocket/driver'
 # @see GraphqlEncrypted::Cable::Channel
 # @see GraphqlEncrypted::Cable::Client
 module GraphqlEncrypted::Cable
+  def self.subscription_state(user_id:, topic:, arguments: {})
+    DeliverySubscriptions.state(user_id: user_id, topic: topic, arguments: arguments)
+  end
+
+  def self.set_session_online(user_id:, session_id:, online:)
+    DeliverySubscriptions.set_session_online(user_id: user_id, session_id: session_id, online: online)
+  end
 end
 
 require_relative 'cable/rejected'
@@ -16,6 +23,7 @@ require_relative 'cable/codes/close'
 require_relative 'cable/codes/failure'
 require_relative 'cable/codes/reason'
 require_relative 'cable/limits'
+require_relative 'cable/delivery_subscriptions'
 require_relative 'cable/token_bucket'
 require_relative 'cable/stream_keys'
 require_relative 'cable/hello'
