@@ -14,6 +14,7 @@ module GraphqlEncrypted::Session
   extend ActiveSupport::Concern
 
   REVOCATIONS = ObjectSpace::WeakKeyMap.new
+  SEQUENCE_CONFLICT_EVENT = 'sequence_conflict.graphql_encrypted'.freeze
 
   included do
     after_update :note_revocation
@@ -60,11 +61,18 @@ module GraphqlEncrypted::Session
   # @param data [Hash] opened request with an Integer sequence
   # @param admit [#call, nil] answers a failure Hash (sealed without a sequence, the sequence is not spent) or nil to run the block
   # @note Under one lock: a resend of the last sequence gets the stored answer first, then a sequence that is not the next one gets SEQUENCE_CONFLICT, an ended session SESSION_ENDED, and only then +admit+ runs, so a resend is answered even when the persisted query store lost its hash. Logout does not use it (see +revoke+).
+  # @note A conflict publishes SEQUENCE_CONFLICT_EVENT with the stored and the sent sequence (no ids, no payload) after the lock is released; sent equal to stored means a resend with another digest.
   def exchange(data, admit: nil)
-    with_lock do
+    conflict = nil
+    answer = with_lock do
       digest = GraphqlEncrypted::Envelope.digest(data)
       next encrypted_response if sequence == data['sequence'] && request_digest == digest
-      next GraphqlEncrypted::Envelope.seal(data, { error: 'SEQUENCE_CONFLICT' }) unless data['sequence'] == sequence + 1
+
+      unless data['sequence'] == sequence + 1
+        conflict = { stored_sequence: sequence, sent_sequence: data['sequence'] }
+
+        next GraphqlEncrypted::Envelope.seal(data, { error: 'SEQUENCE_CONFLICT' })
+      end
       next GraphqlEncrypted::Envelope.seal(data, { error: 'SESSION_ENDED' }) if ended_at
 
       failure = admit&.call
@@ -75,6 +83,9 @@ module GraphqlEncrypted::Session
 
       encrypted_response
     end
+    ActiveSupport::Notifications.instrument(SEQUENCE_CONFLICT_EVENT, conflict) if conflict
+
+    answer
   end
 
   # Ends the session under the session lock and seals { revoked: true }; an ended session runs nothing and answers the same.

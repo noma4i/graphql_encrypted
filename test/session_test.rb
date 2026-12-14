@@ -131,6 +131,25 @@ class SessionTest < Minitest::Test
     assert_equal 'SEQUENCE_CONFLICT', open_answer(session.exchange(data) { raise 'must not run' }, data).dig('body', 'error')
   end
 
+  def test_a_conflict_reports_the_stored_and_the_sent_sequence_after_the_lock
+    session = start_session
+    data = request_data('sequence' => 1)
+    session.exchange(data) { {} }
+    events = []
+    report = ->(*, payload) { events << [payload, session.class.connection.transaction_open?] }
+    resend = data.merge('body' => { 'query' => '{ other }' })
+    skipped = request_data('sequence' => 5)
+
+    ActiveSupport::Notifications.subscribed(report, GraphqlEncrypted::Session::SEQUENCE_CONFLICT_EVENT) do
+      session.exchange(resend) { raise 'must not run' }
+      session.exchange(skipped) { raise 'must not run' }
+      session.exchange(data) { raise 'must not run' }
+      session.exchange(request_data('sequence' => 2)) { {} }
+    end
+
+    assert_equal [[{ stored_sequence: 1, sent_sequence: 1 }, false], [{ stored_sequence: 1, sent_sequence: 5 }, false]], events
+  end
+
   def test_an_ended_session_answers_session_ended
     session = start_session
     session.update!(ended_at: Time.current)

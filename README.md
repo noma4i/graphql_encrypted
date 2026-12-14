@@ -214,6 +214,8 @@ The GraphQL context has `encrypted_session`, `after_refusal`, `current_user`, `c
 
 Each execution publishes an `execute.graphql_encrypted` notification with `operation_name`, `kind` (`query` or `mutation`) and `sql` (the query count, measured only while something subscribes). The duration of the event is the execution time.
 
+A write refused with SEQUENCE_CONFLICT publishes a `sequence_conflict.graphql_encrypted` notification with `stored_sequence` and `sent_sequence` only (no ids, no payload), after the session lock is released. `sent_sequence` equal to `stored_sequence` means a resend of the last sequence with another request; any other value means the numbers diverged.
+
 ## Public controller
 
 Inherit from `GraphqlEncrypted::PublicController` for requests that run before a session exists (bootstrap config, a help form).
