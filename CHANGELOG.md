@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- A write refused with SEQUENCE_CONFLICT publishes `sequence_conflict.graphql_encrypted` with `stored_sequence` and `sent_sequence` (no ids, no payload) after the session lock is released, so a host can log which refusal it was.
+
 ## 0.2.0
 
 - Track confirmed cable subscriptions and inbound freshness for delivery decisions, including session presence and revocation.
