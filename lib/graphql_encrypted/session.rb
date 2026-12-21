@@ -60,15 +60,23 @@ module GraphqlEncrypted::Session
   # Runs the block once per sequence number and seals its answer under the session lock.
   # @param data [Hash] opened request with an Integer sequence
   # @param admit [#call, nil] answers a failure Hash (sealed without a sequence, the sequence is not spent) or nil to run the block
+  # @param receipt [#call, nil] write receipt hook, called as +receipt.call(stored, sequential, &execute)+ and answering +[result, consume]+:
+  #   +stored+ is the last accepted sequence, +sequential+ tells that the request carries the next one, +execute+ runs the block of this call
+  #   (ArgumentError unless +sequential+). At the next sequence a true +consume+ stores +result+ as the answer and spends the number, a false
+  #   one seals +result+ without a sequence. On any other number +result+ is sealed with +error+ SEQUENCE_CONFLICT and +serverSequence+, and
+  #   +consume+ is ignored.
   # @note Under one lock: a resend of the last sequence gets the stored answer first, then a sequence that is not the next one gets SEQUENCE_CONFLICT, an ended session SESSION_ENDED, and only then +admit+ runs, so a resend is answered even when the persisted query store lost its hash. Logout does not use it (see +revoke+).
+  # @note +receipt+ serves a signed-in session without a +refusal+ only, every other session is answered as without it. It is asked after +admit+, so an +admit+ failure is answered at any sequence, a wrong one too.
   # @note A conflict publishes SEQUENCE_CONFLICT_EVENT with the stored and the sent sequence (no ids, no payload) after the lock is released; sent equal to stored means a resend with another digest.
-  def exchange(data, admit: nil)
+  def exchange(data, admit: nil, receipt: nil)
     conflict = nil
     answer = with_lock do
       digest = GraphqlEncrypted::Envelope.digest(data)
       next encrypted_response if sequence == data['sequence'] && request_digest == digest
 
-      unless data['sequence'] == sequence + 1
+      sequential = data['sequence'] == sequence + 1
+      receipted = receipt && signed_in? && !refusal
+      unless sequential || receipted
         conflict = { stored_sequence: sequence, sent_sequence: data['sequence'] }
 
         next GraphqlEncrypted::Envelope.seal(data, { error: 'SEQUENCE_CONFLICT' })
@@ -78,7 +86,20 @@ module GraphqlEncrypted::Session
       failure = admit&.call
       next GraphqlEncrypted::Envelope.seal(data, failure) if failure
 
-      result = yield
+      execute = proc do
+        refuse_execution unless sequential
+
+        yield
+      end
+      outcome = receipted ? receipt.call(sequence, sequential, &execute) : [yield, true]
+      result = outcome.fetch(0)
+      unless sequential
+        conflict = { stored_sequence: sequence, sent_sequence: data['sequence'] }
+
+        next GraphqlEncrypted::Envelope.seal(data, result.stringify_keys.merge('error' => 'SEQUENCE_CONFLICT', 'serverSequence' => sequence))
+      end
+      next GraphqlEncrypted::Envelope.seal(data, result) unless outcome.fetch(1)
+
       update!(sequence: data['sequence'], request_digest: digest, encrypted_response: GraphqlEncrypted::Envelope.seal(data, result, sequence: data['sequence']))
 
       encrypted_response
@@ -136,6 +157,10 @@ module GraphqlEncrypted::Session
   end
 
   private
+
+  def refuse_execution
+    raise ArgumentError, 'A receipt hook runs the write at the next sequence only'
+  end
 
   def note_revocation
     reason = revocation_reason

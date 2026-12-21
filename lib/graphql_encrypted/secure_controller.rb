@@ -18,6 +18,15 @@
 # current_user, current_user_id, limiter_key, request_ip and user_agent. Execution runs inside +configuration.with_user+ and publishes
 # an execute.graphql_encrypted notification with operation_name, kind and sql (counted only while someone listens).
 #
+# Write receipts are opt-in: a controller that defines the private method
+#
+#   exchange_receipt(session, data, document, stored, sequential, &execute) # => [result, consume]
+#
+# serves each numbered 'graphql' request whose body has the key 'receipt', whatever its value: the method validates it. It runs under the
+# session lock and follows the +receipt+ contract of GraphqlEncrypted::Session#exchange; +document+ is the resolved query. +execute+ returns a
+# refused mutation (+error+ or +errors+) with its own writes rolled back, but writes of the method made outside it stay: the method takes back
+# its claim for a refused answer. Without the method, and for every request without 'receipt', nothing changes.
+#
 # @see GraphqlEncrypted::BaseController
 # @see GraphqlEncrypted::Session
 # @see GraphqlEncrypted::Client
@@ -103,7 +112,13 @@ class GraphqlEncrypted::SecureController < GraphqlEncrypted::BaseController
 
   # A persisted query miss is answered after the replay and sequence checks and does not spend the sequence: the client resends the same sequence with the full query.
   def write(session, data)
-    session.exchange(data, admit: -> { query_failure(data) }) { perform(session, data) }
+    session.exchange(data, admit: -> { query_failure(data) }, receipt: receipt_hook(session, data)) { perform(session, data) }
+  end
+
+  def receipt_hook(session, data)
+    return unless encrypted_operation == GRAPHQL && data['body'].key?('receipt') && respond_to?(:exchange_receipt, true)
+
+    ->(stored, sequential, &execute) { exchange_receipt(session, data, resolution(data['body']).document, stored, sequential, &execute) }
   end
 
   def query_failure(data)

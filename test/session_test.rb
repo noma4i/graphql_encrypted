@@ -511,6 +511,121 @@ class SessionTest < Minitest::Test
     session.update!(ended_at: Time.current)
   end
 
+  def test_a_receipt_hook_answers_a_conflict_with_the_stored_sequence_and_spends_nothing
+    session = start_session(sequence: 4)
+    data = request_data('sequence' => 9)
+    seen = []
+    events = []
+    hook = lambda do |stored, sequential|
+      seen << [stored, sequential]
+
+      [{ receipt: 'done', receiptIds: ['7'], 'error' => 'OTHER', serverSequence: 0 }, true]
+    end
+
+    answer = ActiveSupport::Notifications.subscribed(->(*, payload) { events << payload }, GraphqlEncrypted::Session::SEQUENCE_CONFLICT_EVENT) do
+      session.exchange(data, receipt: hook) { raise 'must not run' }
+    end
+
+    assert_equal [[4, false]], seen
+    assert_equal({ 'receipt' => 'done', 'receiptIds' => ['7'], 'error' => 'SEQUENCE_CONFLICT', 'serverSequence' => 4 }, open_answer(answer, data)['body'])
+    assert_nil open_answer(answer, data)['sequence']
+    assert_equal [{ stored_sequence: 4, sent_sequence: 9 }], events
+    assert_equal [4, nil, nil], session.reload.values_at(:sequence, :request_digest, :encrypted_response)
+  end
+
+  def test_a_receipt_hook_cannot_run_the_write_on_a_conflict
+    session = start_session
+    runs = 0
+    hook = ->(_stored, _sequential, &execute) { [execute.call, true] }
+
+    error = assert_raises(ArgumentError) { session.exchange(request_data('sequence' => 3), receipt: hook) { runs += 1 } }
+
+    assert_match 'next sequence', error.message
+    assert_equal [0, 0], [runs, session.reload.sequence]
+  end
+
+  def test_a_receipt_hook_runs_the_write_at_the_next_sequence
+    session = start_session
+    data = request_data('sequence' => 1)
+    seen = []
+    hook = lambda do |stored, sequential, &execute|
+      seen << [stored, sequential]
+
+      [execute.call, true]
+    end
+
+    answer = session.exchange(data, receipt: hook) { { done: true } }
+
+    assert_equal [[0, true]], seen
+    assert_equal [1, { 'done' => true }], open_answer(answer, data).values_at('sequence', 'body')
+    assert_equal 1, session.reload.sequence
+  end
+
+  def test_a_write_the_receipt_hook_knows_as_done_spends_the_number_and_its_resend_skips_the_hook
+    session = start_session
+    data = request_data('sequence' => 1)
+    calls = 0
+    hook = lambda do |_stored, _sequential|
+      calls += 1
+
+      [{ receipt: 'done' }, true]
+    end
+
+    first = session.exchange(data, receipt: hook) { raise 'must not run' }
+    resent = session.exchange(data, receipt: hook) { raise 'must not run' }
+
+    assert_equal [first, 1, 1], [resent, calls, session.reload.sequence]
+    assert_equal [1, { 'receipt' => 'done' }], open_answer(first, data).values_at('sequence', 'body')
+  end
+
+  def test_a_receipt_hook_that_does_not_consume_keeps_the_number_free
+    session = start_session
+    data = request_data('sequence' => 1)
+
+    answer = session.exchange(data, receipt: ->(*) { [{ error: 'OPERATION_MISMATCH' }, false] }) { raise 'must not run' }
+
+    assert_equal [nil, { 'error' => 'OPERATION_MISMATCH' }], open_answer(answer, data).values_at('sequence', 'body')
+    assert_equal [0, nil], session.reload.values_at(:sequence, :request_digest)
+  end
+
+  def test_an_admit_failure_is_answered_before_the_receipt_hook_at_any_sequence
+    session = start_session
+    hook = ->(*) { raise 'must not ask' }
+
+    [1, 5].each do |sequence|
+      data = request_data('sequence' => sequence)
+      answer = session.exchange(data, admit: -> { { error: 'MISS' } }, receipt: hook) { raise 'must not run' }
+
+      assert_equal [nil, { 'error' => 'MISS' }], open_answer(answer, data).values_at('sequence', 'body')
+    end
+
+    assert_equal 0, session.reload.sequence
+  end
+
+  def test_an_inactive_session_never_reaches_the_receipt_hook
+    hook = ->(*) { raise 'must not ask' }
+    ended = start_session
+    ended.update!(ended_at: Time.current)
+    unsigned = start_session
+    unsigned.update!(authenticated_at: nil)
+    refused = start_session
+    refused.define_singleton_method(:refusal) { 'ACCOUNT_LOCKED' }
+
+    { ended => [1, 'SESSION_ENDED'], unsigned => [1, 'PERFORMED'], refused => [1, 'PERFORMED'] }.each do |session, (sequence, error)|
+      data = request_data('sequence' => sequence)
+      answer = session.exchange(data, receipt: hook) { { error: 'PERFORMED' } }
+
+      assert_equal({ 'error' => error }, open_answer(answer, data)['body'])
+    end
+
+    [ended, unsigned, refused].each do |session|
+      data = request_data('sequence' => 7)
+      answer = session.exchange(data, receipt: hook) { raise 'must not run' }
+
+      assert_equal({ 'error' => 'SEQUENCE_CONFLICT' }, open_answer(answer, data)['body'])
+    end
+  end
+
   private
 
   def start_cable_session(**attrs)

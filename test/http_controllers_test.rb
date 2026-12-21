@@ -434,6 +434,59 @@ class HttpControllersTest < Minitest::Test
     ActiveSupport::Notifications.unsubscribe(subscriber) if subscriber
   end
 
+  def signed_in_credential
+    credential = SecureRandom.urlsafe_base64(32)
+    HttpRigSession.create!(credential_digest: Digest::SHA256.hexdigest(credential), authenticated_at: Time.current)
+
+    credential
+  end
+
+  def write_answer(credential, sequence, body)
+    data = request_data('path' => GRAPHQL, 'credential' => credential, 'sequence' => sequence, 'body' => body)
+    _status, ciphertext = HttpRig.post(GRAPHQL, encrypt(data))
+
+    open_answer(ciphertext, data)
+  end
+
+  def with_receipt_hook(seen)
+    HttpRigSecureController.define_method(:exchange_receipt) do |session, data, document, stored, sequential, &execute|
+      seen << [session.sequence, data['body']['receipt'], document, stored, sequential]
+
+      sequential ? [execute.call, true] : [{ receipt: 'none' }, false]
+    end
+    HttpRigSecureController.send(:private, :exchange_receipt)
+
+    yield
+  ensure
+    HttpRigSecureController.remove_method(:exchange_receipt)
+  end
+
+  def test_an_application_receipt_hook_serves_numbered_writes_that_carry_a_receipt
+    credential = signed_in_credential
+    receipt = { 'id' => 'a', 'epoch' => 'e', 'repeat' => false }
+    body = { 'query' => MUTATION, 'receipt' => receipt }
+    seen = []
+
+    with_receipt_hook(seen) do
+      assert_equal({ 'data' => { 'bump' => 1 } }, write_answer(credential, 1, body)['body'])
+      assert_equal({ 'receipt' => 'none', 'error' => 'SEQUENCE_CONFLICT', 'serverSequence' => 1 }, write_answer(credential, 5, body)['body'])
+      assert_equal({ 'error' => 'SEQUENCE_CONFLICT' }, write_answer(credential, 5, { 'query' => MUTATION })['body'])
+      miss = GraphqlEncrypted::Client.persisted_body(sha256: 'f' * 64).transform_keys(&:to_s).merge('receipt' => receipt)
+      assert_equal 'PERSISTED_QUERY_NOT_FOUND', write_answer(credential, 2, miss).dig('body', 'errors', 0, 'extensions', 'code')
+    end
+
+    assert_equal [[0, receipt, MUTATION, 0, true], [1, receipt, MUTATION, 1, false]], seen
+    assert_equal 1, HttpRigSchema.bumps
+  end
+
+  def test_without_an_application_hook_a_receipt_changes_nothing
+    credential = signed_in_credential
+    body = { 'query' => MUTATION, 'receipt' => { 'id' => 'a', 'epoch' => 'e', 'repeat' => true } }
+
+    assert_equal({ 'data' => { 'bump' => 1 } }, write_answer(credential, 1, body)['body'])
+    assert_equal({ 'error' => 'SEQUENCE_CONFLICT' }, write_answer(credential, 5, body)['body'])
+  end
+
   def test_named_session_models_and_current_user_scopes_reach_the_schema
     previous = HttpRigSecureController.encrypted_session_model
     HttpRigSecureController.session('HttpRigSession')
