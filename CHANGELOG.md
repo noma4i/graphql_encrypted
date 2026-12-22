@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Add an optional `exchange_receipt` hook for numbered GraphQL writes. Requests without a `receipt` keep their existing response and retry behavior.
+
 ## 0.2.1
 
 - A write refused with SEQUENCE_CONFLICT publishes `sequence_conflict.graphql_encrypted` with `stored_sequence` and `sent_sequence` (no ids, no payload) after the session lock is released, so a host can log which refusal it was.
